@@ -120,6 +120,14 @@ try {
     if (-not $stop.WaitForExit(45000) -or $stop.ExitCode -ne 0) { throw 'Orderly fixture helper stop failed.' }
     if (-not $appProcess.WaitForExit(5000) -or $appProcess.ExitCode -ne 0) { throw 'Fixture helper did not finish successfully.' }
     Write-Output 'PASS scoped helper shutdown completes after real deferred repair.'
+} catch {
+    # Preserve the consent decision before the owned fixture is removed.
+    if ($discordProcess) { Write-Output "Fixture main exited = $($discordProcess.HasExited)" }
+    if ($appProcess -and $appProcess.HasExited) { Write-Output "Fixture relay exit code = $($appProcess.ExitCode)" }
+    Get-Content -LiteralPath (Join-Path $data 'logs\helper.log') -Tail 16 -ErrorAction SilentlyContinue | ForEach-Object {
+        if ($_ -match '^\S+ ([A-Za-z]+(?::[A-Za-z]+)*)$') { Write-Output "Fixture event $($Matches[1])" }
+    }
+    throw
 } finally {
     if ($appExe -and (Test-Path -LiteralPath $appExe)) {
         $cleanupStop = Launch-Owned $appExe @('--stop', '--data-dir', $data)

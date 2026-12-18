@@ -31,9 +31,10 @@ internal static partial class ServiceTests {
             try {
                 var user=new UserSession(1,"fixture-only",fixture,new[]{root,Path.Combine(fixture,"PTB"),Path.Combine(fixture,"Canary"),Path.Combine(fixture,"dist")});
                 enrollment=new UserEnrollment(user,launcher,message=>error=message,null,delegate{},action=>UserSessions.WithIdentity(identity,delegate {using(new MarkedContext())return action();}));
-                enrollment.Signal();Check(launcher.Launched.WaitOne(5000),"scoped subscription restores dispatch context");var first=enrollment.LastLaunch;launcher.Worker.Complete(0);
+                enrollment.Signal();Check(launcher.Launched.WaitOne(5000),"scoped subscription restores dispatch context");var first=enrollment.LastLaunch;
+                launcher.Worker.Complete(22); // Arm the 60-second retry before the file notification.
                 File.WriteAllText(Path.Combine(root,"app.asar"),"fixture");
-                Check(launcher.Launched.WaitOne(12000),"scoped filesystem event reaches broker dispatch");var next=enrollment.LastLaunch;launcher.Worker.Complete(0);
+                Check(launcher.Launched.WaitOne(12000),"scoped filesystem event advances the armed retry");var next=enrollment.LastLaunch;launcher.Worker.Complete(0);
                 Check(error==null && launcher.Leaks==0 && next>first,"filesystem callback does not leak user execution context into dispatch");
                 Console.WriteLine("PASS ordinary filesystem scope restores identity and native callback execution context");
             }finally {

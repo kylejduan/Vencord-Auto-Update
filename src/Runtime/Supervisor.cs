@@ -98,15 +98,17 @@ internal sealed class Supervisor {
             if(pending!=null && !Valid(pending)) {cancelledBecause=LastInvalid;Cancel();}
             foreach(var status in channels) {
                 if(!CanWork()) break;
-                try {Poll(status);}catch(Exception e) {status.Message="Inspection failed safely: "+e.GetType().Name;status.Metadata=null;status.Settling=null;status.Outcome=null;}
+                try {Poll(status);}
+                catch(InvalidCacheEntryException e) {status.Message=e.Message;status.Settling=null;status.Outcome=WorkerResult.Refused;}
+                catch(Exception e) {status.Message="Inspection failed safely: "+e.GetType().Name;status.Metadata=null;status.Settling=null;status.Outcome=null;}
             }
         }finally {busy=false;}
     }
     void Poll(ChannelStatus status) {
+        DateTime scanStart=host.Now;
         Channel channel=status.Channel;
         status.Outcome=null;
         if(channel.Refusal!=null){status.Message=channel.Refusal;status.Outcome=WorkerResult.Refused;return;}
-        ProcessSnapshot processes=host.Snapshot(channel);
         // A delayed, persisted post-launch check catches changes made after Update.exe starts.
         var verification=store.Value.Generations.Find(g=>g.VerifyAfter!=0 && g.Key.StartsWith(channel.Root+"|",StringComparison.OrdinalIgnoreCase));
         if(verification!=null) {
@@ -127,22 +129,37 @@ internal sealed class Supervisor {
                 return;
             }
         }
-        string metadata=Installation.GetMetadataSignature(channel.Root,channel.Executable,dist);
-        if(status.Metadata!=metadata || status.Installation==null) {
-            status.Installation=Installation.Inspect(channel.Root,channel.Executable,dist);status.Metadata=metadata;status.Seeded=false;
+        // Inspect already samples metadata before and after archive validation.
+        // Only a subsequent poll needs a separate check for a changed installation.
+        if(status.Metadata==null || status.Installation==null ||
+            status.Metadata!=Installation.GetMetadataSignature(channel.Root,channel.Executable,dist)) {
+            status.Installation=Installation.Inspect(channel.Root,channel.Executable,dist);
+            // An early exit without a signature must be inspected again next
+            // time. A later sample could describe a newly arrived version.
+            status.Metadata=status.Installation.MetadataSignature;
+            status.Seeded=false;
         }
+        string metadata=status.Metadata;
         Installation installation=status.Installation;
         if(installation.Kind==InstallationKind.Healthy) {
             status.Message=store.Writable?"Healthy: loader and original verified.":"Healthy files; automatic work disabled: "+store.Error;
-            if(store.Writable && !store.Value.Paused && !status.Seeded) {RepairTransaction.RetireCompletedJournal(installation,cache.Capture(installation));status.Seeded=true;}
+            if(store.Writable && !store.Value.Paused && !status.Seeded) {RepairTransaction.RetireCompletedJournal(installation,cache.LoadOrCapture(installation));status.Seeded=true;}
             status.Outcome=WorkerResult.Done;
             return;
         }
-        if(installation.Kind!=InstallationKind.Stock && installation.Kind!=InstallationKind.Interrupted) {status.Message=installation.Reason;StableRefusal(status,metadata);return;}
+        if(installation.Kind!=InstallationKind.Stock && installation.Kind!=InstallationKind.Interrupted) {
+            status.Message=installation.Reason;
+            StableRefusal(status,metadata ?? Installation.GetMetadataSignature(channel.Root,channel.Executable,dist));
+            return;
+        }
         if(!store.Writable){status.Message=store.Error;status.Outcome=WorkerResult.Refused;return;}
+        // Only repair candidates need a process census. Observe the session
+        // before recording eligibility, even while automatic work is paused.
+        ProcessSnapshot processes=host.Snapshot(channel);
         GenerationState generation=store.Find(installation.Generation);
         if(generation==null) {
-            generation=RestartPolicy.First(installation.Generation,processes.Cohort,host.Now,processes.Oldest,host.Interactive && processes.Known);
+            bool eligibleSession=host.Interactive && processes.Known && processes.CohortPredates(scanStart);
+            generation=RestartPolicy.First(installation.Generation,processes.Cohort,host.Now,processes.Oldest,eligibleSession);
             if(!store.Add(generation,g=>Obsolete(g,host.Now))){status.Message=store.Error;status.Outcome=WorkerResult.Refused;return;}
         }
         if(processes.Discord.Count>0 && !generation.Deferred &&

@@ -33,9 +33,69 @@ internal static class WorkerTests {
         TestRunner.Run("healthy worker finishes after cache even with running Discord",delegate {using(var f=new Fixtures()) {
             f.Write("app.asar",f.Loader(""));f.Write("_app.asar",Fixtures.Stock("old"));
             var h=new FakeHost();h.Running(f.Root,7,1);var s=SupervisorTests.Make(f,h);
+            int snapshots=0;h.OnSnapshot=()=>snapshots++;
             var batch=new WorkerBatch(s);batch.Start(TimeSpan.Zero);batch.Step(TimeSpan.Zero);
             TestRunner.Assert(batch.Result==WorkerResult.Done && Directory.GetFiles(Path.Combine(f.Cache,"cache")).Length>0,"healthy work stayed resident or missed cache");
+            batch.Start(TimeSpan.FromSeconds(1));batch.Step(TimeSpan.FromSeconds(1));
+            TestRunner.Assert(batch.Result==WorkerResult.Done && snapshots==0,"healthy channels enumerated processes");
+            File.Delete(Path.Combine(f.Resources,"app.asar"));
+            batch.Start(TimeSpan.FromSeconds(2));batch.Step(TimeSpan.FromSeconds(2));
+            TestRunner.Assert(!batch.Result.HasValue && snapshots==1 && s.Channels[0].Installation.Kind==InstallationKind.Interrupted,"a later missing loader bypassed process checks");
         }});
+        TestRunner.Run("damaged immutable cache refuses immediately and preserves the completed journal",delegate {using(var f=new Fixtures()) {
+            Seed(f);var h=new FakeHost();int snapshots=0;h.OnSnapshot=()=>snapshots++;
+            string directory=Path.Combine(f.Cache,"cache"),reason;
+            var loader=new LoaderCache(directory).Load(f.Dist,out reason);
+            RepairTransaction.Repair(f.Inspect(),loader,()=>true,point=>{if(point=="LoaderMoved")throw new IOException("fixture interruption");});
+            string path=Path.Combine(directory,"loader-"+loader.Hash+".asar"),journal=Path.Combine(f.Resources,RepairTransaction.JournalName);
+            string evidence=SafePath.Hash(journal);
+            TestRunner.Assert(f.Inspect().Kind==InstallationKind.Healthy,"interruption did not leave healthy archives");
+            var s=SupervisorTests.Make(f,h);var batch=new WorkerBatch(s);
+            foreach(var bad in new[]{new byte[0],new byte[65537],new byte[]{1,2,3}}) {
+                File.WriteAllBytes(path,bad);
+                batch.Start(TimeSpan.Zero);batch.Step(TimeSpan.Zero);
+                TestRunner.Assert(batch.Result==WorkerResult.Refused && SafePath.Hash(path)==SafePath.Hash(bad) &&
+                    SafePath.Hash(journal)==evidence,"corrupt cache retried, overwritten or used to retire a journal");
+            }
+            File.WriteAllBytes(path,loader.Bytes);
+            batch.Start(TimeSpan.Zero);
+            using(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None)) {
+                batch.Step(TimeSpan.Zero);
+                TestRunner.Assert(!batch.Result.HasValue && SafePath.Hash(journal)==evidence,"sharing failure treated as corruption");
+            }
+            h.Time=h.Time.AddSeconds(1);batch.Step(TimeSpan.FromSeconds(1));
+            TestRunner.Assert(batch.Result==WorkerResult.Done && !File.Exists(journal) && snapshots==0,"validated cache hit did not retire completed journal");
+        }});
+        TestRunner.Run("a missing version cannot cache a later signature against an earlier result",delegate {using(var f=new Fixtures()) {
+            Seed(f);var h=new FakeHost();var s=SupervisorTests.Make(f,h);var status=s.Channels[0];
+            string version=Path.GetDirectoryName(f.Resources),staged=Path.Combine(f.Base,"staged");
+            Directory.Move(version,staged);s.Tick();
+            TestRunner.Assert(status.Installation.Kind==InstallationKind.Unsettled && status.Metadata==null && !status.Outcome.HasValue,"signature-less scan was cached or refused early");
+            h.Time=h.Time.AddSeconds(10);s.Tick();
+            TestRunner.Assert(status.Outcome==WorkerResult.Refused,"missing directory never settled");
+            Directory.Move(staged,version);s.Tick();
+            TestRunner.Assert(status.Installation.Kind==InstallationKind.Stock && !status.Outcome.HasValue,"new version was missed");
+        }});
+        TestRunner.Run("a new main process during inspection defers restart but a new child does not",delegate {
+            foreach(string kind in new[]{"at start","during scan","child"})using(var f=new Fixtures()) {
+                bool child=kind=="child";
+                Seed(f);var h=new FakeHost();h.Running(f.Root,7,1);
+                long started=h.Time.AddMilliseconds(kind=="at start"?0:70).Ticks;
+                h.OnSnapshot=delegate {
+                    h.OnSnapshot=null;h.Time=h.Time.AddMilliseconds(120);
+                    h.Processes.Discord.Add(new ProcessIdentity(8,started,h.Processes.Discord[0].Path,!child,child?7:0));
+                };
+                var s=SupervisorTests.Make(f,h);s.Tick();h.Time=h.Time.AddSeconds(10);s.Tick();
+                var state=new StateStore(f.Cache).Find(f.Inspect().Generation);
+                TestRunner.Assert(state.Eligible==child && state.Deferred!=child && h.Countdowns==(child?1:0) && h.Stops==0,"restart eligibility crossed the first scan boundary");
+                if(child){h.Finish(false);continue;}
+                var next=SupervisorTests.Make(f,h);next.Tick();h.Time=h.Time.AddSeconds(10);next.Tick();
+                TestRunner.Assert(h.Countdowns==0 && (int?)next.Outcome==65,"later batch rearmed a deferred main");
+                h.Processes=new ProcessSnapshot();
+                next.Tick();h.Time=h.Time.AddSeconds(10);next.Tick();
+                TestRunner.Assert(f.Inspect().Kind==InstallationKind.Healthy && h.Stops==0 && h.Launches==0,"deferred exit did not repair quietly");
+            }
+        });
         TestRunner.Run("deferred worker returns durable Deferred while exact cohort runs",delegate {using(var f=new Fixtures()) {
             Seed(f);var h=new FakeHost();h.Running(f.Root,7,181);var s=SupervisorTests.Make(f,h);
             var batch=new WorkerBatch(s);batch.Start(TimeSpan.Zero);batch.Step(TimeSpan.Zero);

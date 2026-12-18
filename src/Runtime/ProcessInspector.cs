@@ -30,6 +30,12 @@ internal sealed class ProcessSnapshot {
         if(values.Count==0) return "";
         values.Sort(StringComparer.Ordinal);return SafePath.TextHash(String.Join(";",values));
     } }
+    // Use the same main-process selection and fallback as Cohort. A child
+    // starting while archives are inspected does not start a new session.
+    internal bool CohortPredates(DateTime scanStart) {
+        bool hasMain=Discord.Exists(p=>p.Main);
+        return !Discord.Exists(p=>(p.Main || !hasMain) && p.StartTicks>=scanStart.Ticks);
+    }
     internal DateTime? Oldest { get { DateTime? result=null;foreach(var p in Discord) {DateTime t=new DateTime(p.StartTicks,DateTimeKind.Utc);if(!result.HasValue || t<result.Value)result=t;}return result; } }
     internal bool Quiet { get {return Known && !Updater && Discord.Count==0;} }
 }

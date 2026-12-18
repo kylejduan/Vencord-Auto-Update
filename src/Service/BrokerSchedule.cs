@@ -9,8 +9,18 @@ internal sealed class BrokerSchedule {
     internal BrokerSchedule(DateTime? previousLaunch){lastLaunch=previousLaunch;}
     internal DateTime? LastLaunch {get{return lastLaunch;}}
     internal DateTime? Due {get{return stopped || running?null:due;}}
-    void Queue(DateTime when) {if(lastLaunch.HasValue && when<lastLaunch.Value.AddSeconds(10))when=lastLaunch.Value.AddSeconds(10);due=when;}
-    internal void Signal(DateTime now) {if(stopped)return;retries=0;emptySeen=0;waiting=false;if(running)dirty=true;else Queue(now);}
+    void Queue(DateTime when) {
+        if(lastLaunch.HasValue && when<lastLaunch.Value.AddSeconds(10))when=lastLaunch.Value.AddSeconds(10);
+        if(!due.HasValue || when<due.Value)due=when;
+    }
+    internal void Signal(DateTime now,bool fileChange=false) {
+        if(stopped)return;
+        retries=0;emptySeen=0;waiting=false;
+        if(running){dirty=true;return;}
+        // Group a burst of installer writes before starting a worker. Keep the
+        // first deadline so sustained activity cannot postpone inspection.
+        Queue(fileChange?now.AddMilliseconds(500):now);
+    }
     internal bool Take(DateTime now) {if(stopped || running || !due.HasValue || due.Value>now)return false;running=true;due=null;lastLaunch=now;return true;}
     internal void Complete(int result,int liveMask,DateTime now) {
         if(!running)return;running=false;if(stopped)return;

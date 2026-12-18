@@ -7,19 +7,30 @@ internal sealed class UserEnrollment:IDisposable {
     readonly Func<Func<bool>,bool> userFilesystem;
     readonly ScheduledDispatch deadline;readonly Timer dispatch,watchdog,completionProbe,resubscribe;int resubscribeAttempts;readonly ManualResetEvent drained=new ManualResetEvent(true);
     IWorkerProcess worker,stopWorker;DeferredProcessWaits processes;
-    bool stopping,disposed,workerUnobserved,stopUnobserved;int queued;
+    bool stopping,disposed,workerUnobserved,stopUnobserved;int fileChangeQueued;
     internal readonly UserSession User;
     internal DateTime? LastLaunch {get{lock(gate)return schedule.LastLaunch;}}
     internal UserEnrollment(UserSession user,IWorkerLauncher launcher,Action<string> report,DateTime? previousLaunch,Action retiredDrained,Func<Func<bool>,bool> userFilesystem=null) {
         User=user;this.launcher=launcher;this.report=report;this.retiredDrained=retiredDrained;schedule=new BrokerSchedule(previousLaunch);
         this.userFilesystem=userFilesystem ?? (action=>action());
-        notifications=new RootNotifications(user.Profile,user.Roots,Signal);
+        notifications=new RootNotifications(user.Profile,user.Roots,FilesChanged);
         dispatch=new Timer(Dispatch,null,Timeout.Infinite,Timeout.Infinite);deadline=new ScheduledDispatch(schedule,delegate{return BrokerClock.Now;},delegate(int delay){dispatch.Change(delay,Timeout.Infinite);});watchdog=new Timer(Watchdog,null,Timeout.Infinite,Timeout.Infinite);completionProbe=new Timer(ProbeCompletion,null,Timeout.Infinite,Timeout.Infinite);resubscribe=new Timer(Resubscribe,null,Timeout.Infinite,Timeout.Infinite);
     }
-    internal void Signal() {
-        // Collapse concurrent native callbacks before entering the serialized scheduler.
-        if(Interlocked.Exchange(ref queued,1)==0)ThreadPool.QueueUserWorkItem(delegate {
-            lock(gate){Interlocked.Exchange(ref queued,0);if(stopping)return;DropProcesses();schedule.Signal(BrokerClock.Now);Arm();}
+    internal void Signal(){QueueSignal(false);}
+    void FilesChanged(){
+        // Only coalesce native callbacks. A session signal may need an earlier dispatch.
+        if(Interlocked.Exchange(ref fileChangeQueued,1)==0)QueueSignal(true);
+    }
+    void QueueSignal(bool fileChange) {
+        ThreadPool.QueueUserWorkItem(delegate {
+            lock(gate) {
+                if(fileChange)Interlocked.Exchange(ref fileChangeQueued,0);
+                if(stopping)return;
+                DropProcesses();
+                DateTime? previous=schedule.Due;
+                schedule.Signal(BrokerClock.Now,fileChange);
+                if(schedule.Due!=previous)Arm();
+            }
         });
     }
     void Arm(){deadline.Arm();}

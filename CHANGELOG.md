@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.6
+
+- The service groups short bursts of installer writes for 500 ms. Continuous writes cannot delay the first scan indefinitely, and changes during a scan still trigger a follow-up.
+- Healthy workers skip process enumeration and reuse the exact matching cache entry after checking its hash, loader contents and local Vencord assets. Creating a cache entry and removing a completed repair journal still require fresh inspections.
+- A confirmed size or hash mismatch in the matching cache file stops that scan immediately and preserves the file and repair journal. Temporary file locks still allow retries.
+- A Discord main process that starts during the first scan of an unpatched version defers automatic restart. Starting a new renderer or other child process leaves eligibility unchanged.
+- Status rechecks incomplete scans when a Discord version directory appears.
+
 ## 0.1.5
 
 Reduces unnecessary notification and worker work while preserving restart consent and conservative repair guards.

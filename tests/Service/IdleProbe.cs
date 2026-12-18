@@ -45,8 +45,12 @@ internal static partial class ServiceTests {
                 Check(last<=baseline+8,"sustained idle handles remain bounded without forced collection");
             }
             File.WriteAllText(Path.Combine(discord,"module.js"),"real change");start.Restart();
+            Thread.Sleep(125);
+            File.WriteAllText(Path.Combine(discord,"installer.db"),"end of burst");
             while(launcher.Count<2 && start.ElapsedMilliseconds<5000)Thread.Sleep(20);
             Check(launcher.Count>=2,"real installation changes still wake the broker after idle");
+            Thread.Sleep(11000);
+            Check(launcher.Count==2 && error==null,"short installer burst launches only one worker across the rate limit");
             Console.WriteLine("PASS sustained native idle qualification");
         }finally {
             if(enrollment!=null){enrollment.StopDispatch();if(!enrollment.WaitForDrain(5000))throw new Exception("Idle fixture did not drain; retaining evidence.");enrollment.Dispose();}

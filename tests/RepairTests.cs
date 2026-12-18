@@ -81,6 +81,25 @@ internal static class RepairTests {
             RepairResult result = RepairTransaction.Repair(f.Inspect(),loader,delegate { return true; },delegate(string point) { if (point == "BeforeLoaderMove") f.Write("app.asar",concurrent); });
             TestRunner.Assert(!result.Success && File.ReadAllBytes(Path.Combine(f.Resources,"app.asar")).SequenceEqual(concurrent) && File.Exists(Path.Combine(f.Resources,"_app.asar")),"concurrent loader destination overwritten");
         } });
+        TestRunner.Run("healthy cache hit validates the exact entry without reopening the original", delegate { using (Fixtures f = new Fixtures()) {
+            f.Write("app.asar",f.Loader("")); f.Write("_app.asar",Fixtures.Stock("original"));
+            var healthy=f.Inspect();var cache=new LoaderCache(f.Cache);
+            var loader=cache.LoadOrCapture(healthy);
+            string path=Path.Combine(f.Cache,"loader-"+loader.Hash+".asar");
+            using (File.Open(Path.Combine(f.Resources,"_app.asar"),FileMode.Open,FileAccess.Read,FileShare.None)) {
+                TestRunner.Assert(cache.LoadOrCapture(healthy).Hash==healthy.LoaderHash,"cache hit repeated archive inspection");
+            }
+            // A different but well-formed loader must fail the exact hash check.
+            byte[] alternate=Fixtures.Archive("{\"name\":\"discord\",\"main\":\"index.js\"}","index.js",
+                "require( "+new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(Path.Combine(f.Dist,"patcher.js"))+")");
+            TestRunner.Assert(new ValidatedLoader(alternate,f.Dist).Hash!=loader.Hash,"fixture did not produce a different valid loader");
+            File.WriteAllBytes(path,alternate);
+            bool refused=false;try { cache.LoadOrCapture(healthy); } catch(InvalidCacheEntryException) { refused=true; }
+            TestRunner.Assert(refused && File.ReadAllBytes(path).SequenceEqual(alternate),"mismatched cache accepted or overwritten");
+            File.Delete(path);f.Write("_app.asar",Fixtures.Stock("changed"));
+            refused=false;try { cache.LoadOrCapture(healthy); } catch(IOException) { refused=true; }
+            TestRunner.Assert(refused && !File.Exists(path),"cache miss seeded bytes from a stale installation");
+        } });
         TestRunner.Run("invalid earlier cache preserves bytes and falls through to a valid loader", delegate {
             using (Fixtures f = new Fixtures()) {
                 ValidatedLoader expected = Cache(f);

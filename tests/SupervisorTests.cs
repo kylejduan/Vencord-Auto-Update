@@ -96,6 +96,67 @@ internal static class SupervisorTests {
         TestRunner.Run("locked countdown fails closed",delegate {using(var f=new Fixtures()){Seed(f);var h=new FakeHost();h.Running(f.Root,7,1);var s=Make(f,h);s.Tick();h.Time=h.Time.AddSeconds(10);s.Tick();h.Unlocked=false;h.Finish(true);TestRunner.Assert(h.Stops==0,"locked session stopped");}});
         TestRunner.Run("exit metadata change preserves archives and reopens once",delegate {using(var f=new Fixtures()){Seed(f);var h=new FakeHost();h.Running(f.Root,7,1);h.BeforeStop=()=>File.WriteAllText(Path.Combine(f.Root,"module-update.bin"),"update");var s=Make(f,h);s.Tick();h.Time=h.Time.AddSeconds(10);s.Tick();h.Finish(true);TestRunner.Assert(h.Stops==1 && h.Launches==1 && f.Inspect().Kind==InstallationKind.Stock,"failed exit did not preserve/reopen");TestRunner.Assert(s.Store.Find(f.Inspect().Generation).VerificationFailed,"failed verification not persisted");}});
         TestRunner.Run("incomplete generation state cannot reset attempts",delegate {using(var f=new Fixtures()){Seed(f);File.WriteAllText(Path.Combine(f.Cache,"state.json"),"{\"Schema\":1,\"Paused\":false,\"Automatic\":true,\"LastRestart\":0,\"Generations\":[{\"Key\":\"key\",\"Cohort\":\"cohort\"}]}");TestRunner.Assert(!new StateStore(f.Cache).Writable,"partial generation reset attempts");}});
+        TestRunner.Run("restart state restores exact ticks, flags and escaped generation fields",delegate {using(var f=new Fixtures()){
+            var store=new StateStore(f.Cache);
+            long now=638950000000000003L;
+            store.Value.Paused=true;store.Value.Automatic=false;store.Value.LastRestart=now;
+            string key=f.Root+"|1.0.10|\u2605",cohort="a\"b\\c";
+            var generation=new GenerationState{Key=key,Cohort=cohort,Eligible=true,Deferred=false,Reserved=true,
+                VerificationFailed=true,Attempts=3,LastAttempt=now+1,VerifyAfter=DateTime.MaxValue.Ticks};
+            TestRunner.Assert(store.Add(generation),"could not save fixture state");
+            var reloaded=new StateStore(f.Cache);var saved=reloaded.Find(key);
+            TestRunner.Assert(reloaded.Writable && reloaded.Value.Schema==1 && reloaded.Value.Paused && !reloaded.Value.Automatic &&
+                reloaded.Value.LastRestart==now && reloaded.Value.Generations.Count==1 && saved!=null &&
+                saved.Cohort==cohort && saved.Eligible && !saved.Deferred && saved.Reserved && saved.VerificationFailed &&
+                saved.Attempts==3 && saved.LastAttempt==now+1 && saved.VerifyAfter==DateTime.MaxValue.Ticks,"restart policy or timing changed on load");
+        }});
+        TestRunner.Run("malformed restart state stays read-only and preserves the file",delegate {using(var f=new Fixtures()){
+            string path=Path.Combine(f.Cache,"state.json");Directory.CreateDirectory(f.Cache);
+            string valid="{\"Schema\":1,\"Paused\":false,\"Automatic\":true,\"LastRestart\":0,\"Generations\":[{\"Key\":\"k\",\"Cohort\":\"c\",\"Eligible\":false,\"Deferred\":false,\"Reserved\":false,\"VerificationFailed\":false,\"Attempts\":1,\"LastAttempt\":0,\"VerifyAfter\":0}]}";
+            File.WriteAllText(path,valid.Replace("\"LastRestart\":0","\"LastRestart\":5e10"));
+            var exact=new StateStore(f.Cache);
+            TestRunner.Assert(exact.Writable && exact.Value.LastRestart==50000000000L,"exact integral exponent did not round-trip");
+            foreach(string bad in new[]{
+                valid.Replace("\"Schema\":1","\"Schema\":4294967297"),
+                valid.Replace("\"Paused\":false","\"Paused\":false,\"Paused\":true"),
+                valid.Replace("\"Automatic\"","\"Unexpected\""),
+                valid.Replace("\"Reserved\"","\"Unknown\""),
+                valid.Replace("\"Attempts\":1","\"Attempts\":1.5"),
+                valid.Replace("\"Attempts\":1","\"Attempts\":1.0"),
+                valid.Replace("\"Attempts\":1","\"Attempts\":1e-100"),
+                valid.Replace("\"LastRestart\":0","\"LastRestart\":1.000000000000000000000000000001"),
+                valid.Replace("\"Attempts\":1","\"Attempts\":4294967297"),
+                valid.Replace("\"LastAttempt\":0","\"LastAttempt\":9223372036854775808"),
+                valid.Replace("\"VerifyAfter\":0","\"VerifyAfter\":3155378976000000000"),
+                valid.Replace("\"Cohort\":\"c\"","\"Cohort\":null")
+            }) {
+                File.WriteAllText(path,bad);
+                var state=new StateStore(f.Cache);
+                TestRunner.Assert(!state.Writable && !state.Save() && File.ReadAllText(path)==bad,"invalid state accepted or replaced");
+            }
+        }});
+        TestRunner.Run("countdown validates once per tick and honors rescans and last-minute changes",delegate {using(var f=new Fixtures()){
+            Seed(f);var h=new FakeHost();h.Running(f.Root,7,1);var s=Make(f,h);
+            s.Tick();h.Time=h.Time.AddSeconds(10);s.Tick();
+            var installation=s.Channels[0].Installation;
+            TestRunner.Assert(h.Countdowns==1 && h.Valid(),"fixture never reached countdown");
+            int snapshots=0;h.OnSnapshot=()=>snapshots++;
+            s.Tick();
+            TestRunner.Assert(snapshots==1 && !s.Outcome.HasValue && h.Stops==0,"countdown skipped or duplicated consent checks");
+            s.Rescan();s.Tick();
+            TestRunner.Assert(h.Valid() && s.Channels[0].Installation!=installation,"explicit rescan lost");
+            h.Processes.Updater=true;h.Finish(true);
+            TestRunner.Assert(h.Stops==0 && h.Launches==0 && f.Inspect().Kind==InstallationKind.Stock,"late updater did not block restart");
+        }});
+        TestRunner.Run("a changed file cancels pending consent on the next supervisor tick",delegate {using(var f=new Fixtures()){
+            Seed(f);var h=new FakeHost();h.Running(f.Root,7,1);var s=Make(f,h);
+            s.Tick();h.Time=h.Time.AddSeconds(10);s.Tick();
+            TestRunner.Assert(h.Countdowns==1,"fixture never reached countdown");
+            File.WriteAllText(Path.Combine(f.Root,"installer.db"),"changed");s.Tick();
+            TestRunner.Assert(s.LastInvalid=="FilesChanged" && !h.Valid(),"file change was not detected by the tick");
+            h.Finish(true);
+            TestRunner.Assert(h.Stops==0 && h.Launches==0,"late consent was accepted after cancellation");
+        }});
         TestRunner.Run("string primitives cannot impersonate typed restart state",delegate {using(var f=new Fixtures()) {
             string path=Path.Combine(f.Cache,"state.json");
             Directory.CreateDirectory(f.Cache);

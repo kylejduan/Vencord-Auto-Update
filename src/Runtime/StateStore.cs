@@ -23,35 +23,44 @@ internal sealed class StateStore {
             SafePath.Local(path);
             if (File.Exists(path)) {
                 string json=new UTF8Encoding(false,true).GetString(SafePath.ReadBounded(path,MaximumBytes));
-                var shape=StrictJson.Parse(json) as Dictionary<string,object>;
-                if(shape==null || shape.Count!=5 || !shape.ContainsKey("Schema") || !shape.ContainsKey("Paused") || !shape.ContainsKey("Automatic") || !shape.ContainsKey("LastRestart") || !shape.ContainsKey("Generations")) throw new IOException("Incomplete state.");
-                RequireInteger(shape,"Schema");
-                RequireBoolean(shape,"Paused");
-                RequireBoolean(shape,"Automatic");
-                RequireInteger(shape,"LastRestart");
-                var generations=shape["Generations"] as System.Collections.Generic.List<object>;
-                if(generations==null) throw new IOException("Invalid generations.");
+                // StrictJson has already checked syntax and duplicate keys. Map
+                // those values directly, keeping all state validation before use.
+                var shape=StrictJson.Object(StrictJson.Parse(json,integersOnly:true));
+                if(shape.Count!=5)throw new IOException("Incomplete state.");
+                var generations=shape["Generations"] as List<object>;
+                if(generations==null || generations.Count>512)throw new IOException("Invalid generations.");
+                var saved=new PersistentState {
+                    Schema=checked((int)Integer(shape,"Schema")),
+                    Paused=Boolean(shape,"Paused"),Automatic=Boolean(shape,"Automatic"),
+                    LastRestart=Integer(shape,"LastRestart")
+                };
                 foreach(var item in generations) {
-                    var fields=item as Dictionary<string,object>;
-                    if(fields==null || fields.Count!=9) throw new IOException("Incomplete generation.");
-                    foreach(string name in new [] {"Key","Cohort","Eligible","Deferred","Reserved","VerificationFailed","Attempts","LastAttempt","VerifyAfter"}) if(!fields.ContainsKey(name)) throw new IOException("Incomplete generation.");
-                    StrictJson.String(fields,"Key");
-                    StrictJson.String(fields,"Cohort");
-                    foreach(string name in new [] {"Eligible","Deferred","Reserved","VerificationFailed"}) RequireBoolean(fields,name);
-                    foreach(string name in new [] {"Attempts","LastAttempt","VerifyAfter"}) RequireInteger(fields,name);
+                    var fields=StrictJson.Object(item);
+                    if(fields.Count!=9)throw new IOException("Incomplete generation.");
+                    saved.Generations.Add(new GenerationState {
+                        Key=StrictJson.String(fields,"Key"),Cohort=StrictJson.String(fields,"Cohort"),
+                        Eligible=Boolean(fields,"Eligible"),Deferred=Boolean(fields,"Deferred"),
+                        Reserved=Boolean(fields,"Reserved"),VerificationFailed=Boolean(fields,"VerificationFailed"),
+                        Attempts=checked((int)Integer(fields,"Attempts")),LastAttempt=Integer(fields,"LastAttempt"),
+                        VerifyAfter=Integer(fields,"VerifyAfter")
+                    });
                 }
-                Value=new JavaScriptSerializer().Deserialize<PersistentState>(json);
-                Validate(Value);
+                Validate(saved);
+                Value=saved;
             }
             Writable=true;
         } catch(Exception e) { Value=new PersistentState(); Writable=false; Error="State cannot be loaded; preserve state.json and inspect logs. " + e.GetType().Name; }
     }
-    static void RequireBoolean(Dictionary<string,object> fields,string name) {
-        if(!(fields[name] is bool)) throw new IOException("Invalid state Boolean: "+name);
+    static bool Boolean(Dictionary<string,object> fields,string name) {
+        object value;
+        if(!fields.TryGetValue(name,out value) || !(value is bool))throw new IOException("Invalid state Boolean: "+name);
+        return (bool)value;
     }
-    static void RequireInteger(Dictionary<string,object> fields,string name) {
-        object value=fields[name];
-        if(!(value is decimal) || Decimal.Truncate((decimal)value)!=(decimal)value) throw new IOException("Invalid state integer: "+name);
+    static long Integer(Dictionary<string,object> fields,string name) {
+        object value;
+        if(!fields.TryGetValue(name,out value) || !(value is long))
+            throw new IOException("Invalid state integer: "+name);
+        return (long)value;
     }
     static void Validate(PersistentState state) {
         if(state==null || state.Schema!=1 || state.Generations==null || state.Generations.Count>512 || state.LastRestart<0 || state.LastRestart>DateTime.MaxValue.Ticks) throw new IOException("Invalid state schema.");

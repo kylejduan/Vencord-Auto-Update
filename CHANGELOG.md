@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7
+
+- The worker reads saved preferences and restart history in one pass. It checks every field and rejects invalid values before applying any state. The saved format is unchanged.
+- Healthy checks skip the Windows session lookup used for process inspection. The first repair candidate still gets a full process check.
+- During a restart countdown the supervisor reuses the checks it just performed for that channel. Explicit rescans, checks on other channels and the final check before stopping Discord still run.
+
 ## 0.1.6
 
 - The service groups short bursts of installer writes for 500 ms. Continuous writes cannot delay the first scan indefinitely, and changes during a scan still trigger a follow-up.

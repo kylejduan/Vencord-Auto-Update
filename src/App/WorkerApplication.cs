@@ -10,7 +10,7 @@ namespace VencordAutoUpdate {
 internal sealed class WorkerApplication : ApplicationContext,ISupervisorHost {
     readonly AppPaths paths;
     readonly InstanceControl instance;
-    readonly ProcessInspector inspector=new ProcessInspector();
+    readonly Lazy<ProcessInspector> inspector=new Lazy<ProcessInspector>(()=>new ProcessInspector());
     readonly Supervisor supervisor;
     readonly WorkerBatch batch;
     readonly RotatingLog log;
@@ -39,9 +39,9 @@ internal sealed class WorkerApplication : ApplicationContext,ISupervisorHost {
     }
     public DateTime Now {get{return DateTime.UtcNow;}}
     public bool Interactive {get{return !locked && WorkerIdentity.Ordinary && SessionState.Interactive;}}
-    public ProcessSnapshot Snapshot(Channel channel) {return inspector.Snapshot(channel);}
-    public bool Stop(Channel channel,ProcessSnapshot cohort) {log.Write("CapturedProcessStopRequested");return inspector.Stop(channel,cohort);}
-    public bool Launch(Channel channel) {log.Write("LauncherRequested");return inspector.Launch(channel);}
+    public ProcessSnapshot Snapshot(Channel channel) {return inspector.Value.Snapshot(channel);}
+    public bool Stop(Channel channel,ProcessSnapshot cohort) {log.Write("CapturedProcessStopRequested");return inspector.Value.Stop(channel,cohort);}
+    public bool Launch(Channel channel) {log.Write("LauncherRequested");return inspector.Value.Launch(channel);}
     public void Countdown(string channel,Func<bool> valid,Action<bool> finished) {
         // Log why consent ended with fixed categories: accepted, declined by the user, invalidated by a
         // failed check, or cancelled by this host (shutdown, work budget, scan error).
@@ -117,7 +117,7 @@ internal sealed class WorkerApplication : ApplicationContext,ISupervisorHost {
         catch(Exception e){MessageBox.Show("Could not open the requested resource: "+e.GetType().Name,"Vencord Auto Update");}
     }
     void OpenLogs(){try{Directory.CreateDirectory(log.DirectoryPath);Open(log.DirectoryPath);}catch(IOException){Notify("Cannot open logs.",false);}}
-    void About(){MessageBox.Show("Vencord Auto Update 0.1.6\r\nIndependent community helper, licensed under GNU GPL version 3.\r\nNo telemetry or automatic downloads. File verification does not prove runtime injection.\r\nSee LICENSE in the release or source checkout.","About Vencord Auto Update");}
+    void About(){MessageBox.Show("Vencord Auto Update 0.1.7\r\nIndependent community helper, licensed under GNU GPL version 3.\r\nNo telemetry or automatic downloads. File verification does not prove runtime injection.\r\nSee LICENSE in the release or source checkout.","About Vencord Auto Update");}
     void Setup(string name) {
         if(paths.Portable){MessageBox.Show("Portable fixture mode does not activate installation. Use the setup scripts explicitly with their documented test options.","Portable mode");return;}
         try {

@@ -98,6 +98,9 @@ internal sealed class Supervisor {
             if(pending!=null && !Valid(pending)) {cancelledBecause=LastInvalid;Cancel();}
             foreach(var status in channels) {
                 if(!CanWork()) break;
+                // Valid just checked this channel's running cohort, cached loader,
+                // installation metadata and settled files. Honor explicit rescans.
+                if(pending!=null && pending.Status==status && status.Metadata==pending.Metadata && status.Settling==pending.Settling)continue;
                 try {Poll(status);}
                 catch(InvalidCacheEntryException e) {status.Message=e.Message;status.Settling=null;status.Outcome=WorkerResult.Refused;}
                 catch(Exception e) {status.Message="Inspection failed safely: "+e.GetType().Name;status.Metadata=null;status.Settling=null;status.Outcome=null;}

@@ -8,12 +8,17 @@ namespace VencordAutoUpdate {
 // Small bounded JSON reader: unlike JavaScriptSerializer, duplicate object keys are errors.
 internal sealed class StrictJson {
     readonly string text;
-    readonly bool integersOnly;
     int index;
-    StrictJson(string value, bool integersOnly) { text = value; this.integersOnly = integersOnly; }
-    internal static object Parse(string value, bool integersOnly = false) {
-        StrictJson p = new StrictJson(value,integersOnly); object result = p.Value(0); p.Space();
+    bool nonIntegerNotation;
+    StrictJson(string value) { text = value; }
+    internal static object Parse(string value) {
+        bool ignored;
+        return Parse(value,out ignored);
+    }
+    internal static object Parse(string value, out bool nonIntegerNotation) {
+        StrictJson p = new StrictJson(value); object result = p.Value(0); p.Space();
         if (p.index != value.Length) throw new IOException("Trailing JSON content.");
+        nonIntegerNotation=p.nonIntegerNotation;
         return result;
     }
     internal static Dictionary<string, object> Object(object value) {
@@ -54,16 +59,8 @@ internal sealed class StrictJson {
         }
         int start = index; Take('-');
         if (!Take('0')) { if (index >= text.Length || text[index] < '1' || text[index] > '9') throw new IOException("Invalid JSON value."); while (index < text.Length && Char.IsDigit(text[index])) index++; }
-        if (Take('.')) { int before = index; while (index < text.Length && Char.IsDigit(text[index])) index++; if (index == before) throw new IOException("Invalid number."); }
-        if (Take('e') || Take('E')) { if (!Take('+')) Take('-'); int before = index; while (index < text.Length && Char.IsDigit(text[index])) index++; if (index == before) throw new IOException("Invalid exponent."); }
-        // State ticks and attempt counts must be exact integers. Preserve
-        // integral exponents without rounding fractions through decimal.
-        if (integersOnly) {
-            long integer;
-            if (!Int64.TryParse(text.Substring(start,index-start),NumberStyles.AllowLeadingSign|NumberStyles.AllowExponent,CultureInfo.InvariantCulture,out integer))
-                throw new IOException("Invalid JSON integer.");
-            return integer;
-        }
+        if (Take('.')) { nonIntegerNotation=true; int before = index; while (index < text.Length && Char.IsDigit(text[index])) index++; if (index == before) throw new IOException("Invalid number."); }
+        if (Take('e') || Take('E')) { nonIntegerNotation=true; if (!Take('+')) Take('-'); int before = index; while (index < text.Length && Char.IsDigit(text[index])) index++; if (index == before) throw new IOException("Invalid exponent."); }
         decimal number;
         if (!Decimal.TryParse(text.Substring(start, index - start), NumberStyles.Float, CultureInfo.InvariantCulture, out number)) throw new IOException("JSON number outside supported bounds.");
         return number;

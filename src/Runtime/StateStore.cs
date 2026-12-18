@@ -23,9 +23,8 @@ internal sealed class StateStore {
             SafePath.Local(path);
             if (File.Exists(path)) {
                 string json=new UTF8Encoding(false,true).GetString(SafePath.ReadBounded(path,MaximumBytes));
-                // StrictJson has already checked syntax and duplicate keys. Map
-                // those values directly, keeping all state validation before use.
-                var shape=StrictJson.Object(StrictJson.Parse(json,integersOnly:true));
+                bool nonIntegerNotation;
+                var shape=StrictJson.Object(StrictJson.Parse(json,out nonIntegerNotation));
                 if(shape.Count!=5)throw new IOException("Incomplete state.");
                 var generations=shape["Generations"] as List<object>;
                 if(generations==null || generations.Count>512)throw new IOException("Invalid generations.");
@@ -45,11 +44,17 @@ internal sealed class StateStore {
                         VerifyAfter=Integer(fields,"VerifyAfter")
                     });
                 }
+                // Save writes plain integers. Hand-edited fractions and exponents
+                // can convert differently, so preserve the previous reader for those.
+                if(nonIntegerNotation)saved=ReadNonIntegerNotation(json);
                 Validate(saved);
                 Value=saved;
             }
             Writable=true;
         } catch(Exception e) { Value=new PersistentState(); Writable=false; Error="State cannot be loaded; preserve state.json and inspect logs. " + e.GetType().Name; }
+    }
+    static PersistentState ReadNonIntegerNotation(string json) {
+        return new JavaScriptSerializer().Deserialize<PersistentState>(json);
     }
     static bool Boolean(Dictionary<string,object> fields,string name) {
         object value;
@@ -58,9 +63,9 @@ internal sealed class StateStore {
     }
     static long Integer(Dictionary<string,object> fields,string name) {
         object value;
-        if(!fields.TryGetValue(name,out value) || !(value is long))
+        if(!fields.TryGetValue(name,out value) || !(value is decimal) || Decimal.Truncate((decimal)value)!=(decimal)value)
             throw new IOException("Invalid state integer: "+name);
-        return (long)value;
+        return Decimal.ToInt64((decimal)value);
     }
     static void Validate(PersistentState state) {
         if(state==null || state.Schema!=1 || state.Generations==null || state.Generations.Count>512 || state.LastRestart<0 || state.LastRestart>DateTime.MaxValue.Ticks) throw new IOException("Invalid state schema.");

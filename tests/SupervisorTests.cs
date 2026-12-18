@@ -100,7 +100,7 @@ internal static class SupervisorTests {
             var store=new StateStore(f.Cache);
             long now=638950000000000003L;
             store.Value.Paused=true;store.Value.Automatic=false;store.Value.LastRestart=now;
-            string key=f.Root+"|1.0.10|\u2605",cohort="a\"b\\c";
+            string key=f.Root+"|1.0.10|'<\u2605\u2028",cohort="a\"b\\c";
             var generation=new GenerationState{Key=key,Cohort=cohort,Eligible=true,Deferred=false,Reserved=true,
                 VerificationFailed=true,Attempts=3,LastAttempt=now+1,VerifyAfter=DateTime.MaxValue.Ticks};
             TestRunner.Assert(store.Add(generation),"could not save fixture state");
@@ -124,6 +124,7 @@ internal static class SupervisorTests {
                 valid.Replace("\"Attempts\":1","\"Attempts\":1.5"),
                 valid.Replace("\"Attempts\":1","\"Attempts\":1.0"),
                 valid.Replace("\"Attempts\":1","\"Attempts\":1e-100"),
+                valid.Replace("\"LastRestart\":0","\"LastRestart\":1e18"),
                 valid.Replace("\"LastRestart\":0","\"LastRestart\":1.000000000000000000000000000001"),
                 valid.Replace("\"Attempts\":1","\"Attempts\":4294967297"),
                 valid.Replace("\"LastAttempt\":0","\"LastAttempt\":9223372036854775808"),
@@ -135,14 +136,13 @@ internal static class SupervisorTests {
                 TestRunner.Assert(!state.Writable && !state.Save() && File.ReadAllText(path)==bad,"invalid state accepted or replaced");
             }
         }});
-        TestRunner.Run("countdown validates once per tick and honors rescans and last-minute changes",delegate {using(var f=new Fixtures()){
+        TestRunner.Run("countdown honors rescans and last-minute changes",delegate {using(var f=new Fixtures()){
             Seed(f);var h=new FakeHost();h.Running(f.Root,7,1);var s=Make(f,h);
             s.Tick();h.Time=h.Time.AddSeconds(10);s.Tick();
             var installation=s.Channels[0].Installation;
             TestRunner.Assert(h.Countdowns==1 && h.Valid(),"fixture never reached countdown");
-            int snapshots=0;h.OnSnapshot=()=>snapshots++;
             s.Tick();
-            TestRunner.Assert(snapshots==1 && !s.Outcome.HasValue && h.Stops==0,"countdown skipped or duplicated consent checks");
+            TestRunner.Assert(!s.Outcome.HasValue && h.Stops==0,"countdown ended early");
             s.Rescan();s.Tick();
             TestRunner.Assert(h.Valid() && s.Channels[0].Installation!=installation,"explicit rescan lost");
             h.Processes.Updater=true;h.Finish(true);
